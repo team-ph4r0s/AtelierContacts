@@ -116,6 +116,7 @@ private const val ALLOWED_RELEASE_HOST = "github.com"
 private const val ALLOWED_ORG_PATH_PREFIX = "/$GITHUB_ORG/"
 private const val SAFE_ORG_FALLBACK_URL = "https://$ALLOWED_RELEASE_HOST/$GITHUB_ORG"
 private val PACKAGE_ID_PATTERN = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+private val DETAIL_REPO_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
 
 internal const val DETAIL_ACTION_DEBOUNCE_MS = 500L
 internal const val DETAIL_CHANGELOG_PREVIEW_LIMIT = 10
@@ -665,13 +666,24 @@ internal fun detailIsAllowedReleaseUrl(rawUrl: String?): Boolean {
     val trimmed = rawUrl?.trim().orEmpty()
     if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || isDisallowedTextControl(it) || it == '\\' }) return false
     val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
-    if (!uri.scheme.equals("https", ignoreCase = true) || !uri.host.equals(ALLOWED_RELEASE_HOST, ignoreCase = true)) return false
-    if (uri.rawUserInfo != null || (uri.port != -1 && uri.port != 443)) return false
-    val lowerPath = (uri.rawPath ?: return false).lowercase(Locale.ROOT)
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+    if (!uri.scheme.equals("https", ignoreCase = true) || host != ALLOWED_RELEASE_HOST || host.endsWith('.')) return false
+    val rawAuthority = uri.rawAuthority ?: return false
+    if (uri.rawUserInfo != null || '@' in rawAuthority || rawAuthority.endsWith(':')) return false
+    if (uri.port != -1 && uri.port != 443) return false
+    if (uri.rawQuery != null || uri.rawFragment != null) return false
+    val rawPath = uri.rawPath ?: return false
+    val lowerPath = rawPath.lowercase(Locale.ROOT)
     if (!lowerPath.startsWith(ALLOWED_ORG_PATH_PREFIX.lowercase(Locale.ROOT))) return false
-    return !lowerPath.contains("..") && !lowerPath.contains("//") &&
-        !lowerPath.contains("%2e") && !lowerPath.contains("%2f") &&
-        !lowerPath.contains("%5c") && !lowerPath.contains("%00")
+    if (lowerPath.contains("..") || lowerPath.contains("//") ||
+        lowerPath.contains("%2e") || lowerPath.contains("%2f") ||
+        lowerPath.contains("%5c") || lowerPath.contains("%00") ||
+        lowerPath.contains("%0a") || lowerPath.contains("%0d")
+    ) {
+        return false
+    }
+    val segments = rawPath.split('/').filter { it.isNotEmpty() }
+    return segments.size >= 2 && DETAIL_REPO_SEGMENT_REGEX.matches(segments[1]) && segments.none { it == "." || it == ".." }
 }
 
 internal fun detailValidateReleaseUrl(rawUrl: String?, fallbackUrl: String): String = when {

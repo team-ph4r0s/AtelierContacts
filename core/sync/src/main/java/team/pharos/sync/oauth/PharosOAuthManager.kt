@@ -20,6 +20,7 @@ import java.net.URISyntaxException
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 /**
  * Provider configuration for OAuth 2.0 Authorization Code flow with PKCE.
@@ -75,6 +76,7 @@ class PharosOAuthManager(
         require(config.authEndpoint.isNotBlank()) { "OAuth auth endpoint must not be blank" }
         require(config.redirectUri.isNotBlank()) { "OAuth redirect URI must not be blank" }
         requireHttpsEndpoint(config.authEndpoint, "authorization")
+        require(isSafeRedirectUri(config.redirectUri)) { "OAuth redirect URI is not allowed" }
 
         val state = PkceUtils.generateState()
         val codeVerifier = PkceUtils.generateCodeVerifier()
@@ -135,7 +137,11 @@ class PharosOAuthManager(
      * Validates the callback `state` in constant time and extracts either the
      * authorization `code` or a structured OAuth error.
      */
-    fun extractAuthorizationCode(callbackUrl: String, expectedState: String): Result<String> {
+    fun extractAuthorizationCode(
+        callbackUrl: String,
+        expectedState: String,
+        expectedRedirectUri: String? = null
+    ): Result<String> {
         if (callbackUrl.isBlank()) {
             return Result.failure(OAuthException("Empty OAuth callback URL", errorCode = "invalid_callback"))
         }
@@ -143,10 +149,15 @@ class PharosOAuthManager(
             return Result.failure(OAuthException("Missing expected OAuth state", errorCode = "invalid_state"))
         }
 
-        val uri = try {
-            URI(callbackUrl)
-        } catch (_: URISyntaxException) {
-            return Result.failure(OAuthException("Malformed OAuth callback URL", errorCode = "invalid_callback"))
+        val uri = parseValidatedRedirectOrCallbackUri(callbackUrl, allowQuery = true)
+            ?: return Result.failure(OAuthException("Unsafe or malformed OAuth callback URL", errorCode = "invalid_callback"))
+
+        if (expectedRedirectUri != null) {
+            val expectedUri = parseValidatedRedirectOrCallbackUri(expectedRedirectUri, allowQuery = false)
+                ?: return Result.failure(OAuthException("Invalid expected OAuth redirect URI", errorCode = "invalid_callback"))
+            if (!matchesExpectedRedirectUri(uri, expectedUri)) {
+                return Result.failure(OAuthException("OAuth callback URI does not match registered redirect URI", errorCode = "invalid_callback"))
+            }
         }
 
         val rawQuery = uri.rawQuery
@@ -195,6 +206,9 @@ class PharosOAuthManager(
     ): Result<OAuthTokens> {
         if (config.clientId.isBlank() || config.tokenEndpoint.isBlank() || config.redirectUri.isBlank()) {
             return Result.failure(OAuthException("Incomplete OAuth configuration", errorCode = "invalid_config"))
+        }
+        if (!isSafeRedirectUri(config.redirectUri)) {
+            return Result.failure(OAuthException("OAuth redirect URI is not allowed", errorCode = "invalid_config"))
         }
         if (code.isBlank() || codeVerifier.isBlank()) {
             return Result.failure(OAuthException("Authorization code and verifier are required", errorCode = "invalid_request"))
@@ -391,7 +405,9 @@ class PharosOAuthManager(
     }
 
     private fun launchBrowserFallback(context: Context, uri: Uri) {
-        val fallbackIntent = Intent(Intent.ACTION_VIEW, uri)
+        val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
         if (context !is Activity) {
             fallbackIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -399,15 +415,28 @@ class PharosOAuthManager(
     }
 
     private fun requireHttpsEndpoint(url: String, label: String) {
+        require(!containsUnsafeUriChars(url)) {
+            "Malformed OAuth $label URL"
+        }
         val uri = try {
             URI(url)
         } catch (_: URISyntaxException) {
             throw IllegalArgumentException("Malformed OAuth $label URL")
         }
-        require(uri.rawUserInfo == null) {
+        val rawAuthority = uri.rawAuthority
+        require(uri.rawUserInfo == null && (rawAuthority == null || '@' !in rawAuthority)) {
             "OAuth $label URL must not contain userinfo"
         }
-        require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
+        require(uri.rawFragment == null && '#' !in url) {
+            "OAuth $label URL must not contain a fragment"
+        }
+        val host = uri.host?.lowercase(Locale.ROOT)
+        require(
+            uri.scheme.equals("https", ignoreCase = true) &&
+                !host.isNullOrBlank() &&
+                !host.endsWith('.') &&
+                ".." !in host
+        ) {
             "OAuth $label URL must use HTTPS"
         }
     }
@@ -438,7 +467,114 @@ class PharosOAuthManager(
         private const val MAX_TOKEN_RESPONSE_BYTES = 64 * 1024
         private const val MAX_ERROR_CODE_LENGTH = 64
         private const val MAX_ERROR_DESCRIPTION_LENGTH = 200
+        private const val MAX_REDIRECT_URI_LENGTH = 512
+        private const val MAX_CALLBACK_URL_LENGTH = 4096
         private val CONTROL_CHAR_REGEX = Regex("[\\r\\n\\t\\u0000-\\u001F]+")
+        private val SCHEME_REGEX = Regex("^[a-z][a-z0-9+.-]*$")
+        private val LOOPBACK_REDIRECT_HOSTS = setOf("127.0.0.1", "[::1]")
+        private val BLOCKED_REDIRECT_SCHEMES = setOf(
+            "javascript",
+            "vbscript",
+            "data",
+            "file",
+            "content",
+            "intent",
+            "android-app",
+            "blob",
+            "about",
+            "ftp",
+            "ftps",
+            "tel",
+            "mailto",
+            "sms",
+            "smsto",
+            "mms",
+            "market",
+            "jar",
+            "ws",
+            "wss",
+            "chrome",
+            "view-source"
+        )
+
+        /**
+         * Validates an RFC 8252 native-app OAuth redirect URI:
+         * - HTTPS App Link without userinfo, query, or fragment
+         * - Loopback HTTP literal (`127.0.0.1` or `[::1]`) per RFC 8252 Section 7.3
+         * - Private-use reverse-DNS or hyphenated custom URI scheme (blocking built-in/unsafe schemes)
+         */
+        internal fun isSafeRedirectUri(rawUri: String): Boolean {
+            return parseValidatedRedirectOrCallbackUri(rawUri, allowQuery = false) != null
+        }
+
+        private fun parseValidatedRedirectOrCallbackUri(rawUri: String, allowQuery: Boolean): URI? {
+            val maxLen = if (allowQuery) MAX_CALLBACK_URL_LENGTH else MAX_REDIRECT_URI_LENGTH
+            if (rawUri.isBlank() || rawUri.length > maxLen) return null
+            if (containsUnsafeUriChars(rawUri)) return null
+
+            val uri = try {
+                URI(rawUri)
+            } catch (_: URISyntaxException) {
+                return null
+            }
+
+            if (uri.isOpaque) return null
+            if (uri.rawUserInfo != null) return null
+            val rawAuthority = uri.rawAuthority
+            if (rawAuthority != null && ('@' in rawAuthority || rawAuthority.endsWith(':'))) return null
+            if (uri.rawFragment != null || '#' in rawUri) return null
+            if (!allowQuery && (uri.rawQuery != null || '?' in rawUri)) return null
+
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+            if (!SCHEME_REGEX.matches(scheme)) return null
+
+            return when (scheme) {
+                "http" -> {
+                    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+                    if (host in LOOPBACK_REDIRECT_HOSTS) uri else null
+                }
+                "https" -> {
+                    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+                    if (host.isNotEmpty() && !host.endsWith('.') && ".." !in host) uri else null
+                }
+                else -> {
+                    if (scheme in BLOCKED_REDIRECT_SCHEMES) return null
+                    if ('.' !in scheme && '-' !in scheme) return null
+                    if (uri.rawSchemeSpecificPart.isNullOrBlank()) return null
+                    uri
+                }
+            }
+        }
+
+        private fun matchesExpectedRedirectUri(callbackUri: URI, expectedUri: URI): Boolean {
+            val cbScheme = callbackUri.scheme?.lowercase(Locale.ROOT) ?: return false
+            val expScheme = expectedUri.scheme?.lowercase(Locale.ROOT) ?: return false
+            if (cbScheme != expScheme) return false
+            val cbHost = callbackUri.host?.lowercase(Locale.ROOT).orEmpty()
+            val expHost = expectedUri.host?.lowercase(Locale.ROOT).orEmpty()
+            if (cbHost != expHost) return false
+            val cbPath = callbackUri.rawPath.orEmpty()
+            val expPath = expectedUri.rawPath.orEmpty()
+            if (cbPath != expPath) return false
+            val isLoopbackHttp = expScheme == "http" && expHost in LOOPBACK_REDIRECT_HOSTS
+            if (isLoopbackHttp && expectedUri.port == -1) {
+                return callbackUri.port == -1 || callbackUri.port in 1..65535
+            }
+            return callbackUri.port == expectedUri.port
+        }
+
+        private fun containsUnsafeUriChars(value: String): Boolean {
+            return value.any { ch ->
+                ch <= ' ' ||
+                    ch == '\u007F' ||
+                    ch == '\\' ||
+                    ch == '\u061C' ||
+                    ch in '\u200B'..'\u200F' ||
+                    ch in '\u202A'..'\u202E' ||
+                    ch in '\u2066'..'\u2069' ||
+                    ch == '\uFEFF'
+            }
+        }
 
         /**
          * Preset OAuth configuration for Google Drive appDataFolder sync.

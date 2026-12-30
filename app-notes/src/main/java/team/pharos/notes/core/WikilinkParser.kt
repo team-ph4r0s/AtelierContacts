@@ -125,7 +125,7 @@ object WikilinkParser {
         if (targetKey.isEmpty()) return emptyList()
         val backlinks = ArrayList<NoteBacklink>()
         for (note in notes) {
-            if (note.isTrashed || note.isLocked || note.id == targetNote.id) continue
+            if (note.isTrashed || note.isLocked || note.hasEncryptedPayload || note.id == targetNote.id) continue
             val match = extractWikilinks(note.contentMarkdown).firstOrNull { link ->
                 link.targetTitle.lowercase(Locale.ROOT) == targetKey
             } ?: continue
@@ -142,6 +142,7 @@ object WikilinkParser {
     }
 
     fun buildOutgoingLinks(notes: List<NoteItem>, sourceNote: NoteItem): List<NoteItem> {
+        if (sourceNote.isLocked || sourceNote.hasEncryptedPayload) return emptyList()
         val byTitle = indexNotesByTitle(notes.filter { !it.isTrashed })
         val seenIds = HashSet<Long>()
         val results = ArrayList<NoteItem>()
@@ -156,7 +157,7 @@ object WikilinkParser {
     }
 
     fun buildLocalGraph(notes: List<NoteItem>): NoteGraph {
-        val eligible = notes.filter { !it.isTrashed && !it.isLocked }
+        val eligible = notes.filter { !it.isTrashed && !it.isLocked && !it.hasEncryptedPayload }
         val byTitle = indexNotesByTitle(eligible)
         val edgeSet = LinkedHashSet<NoteGraphEdge>()
         val inDegree = HashMap<Long, Int>()

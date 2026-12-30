@@ -41,6 +41,7 @@ import team.pharos.sync.hlc.HybridLogicalClock
 import team.pharos.sync.hlc.SharedPrefsHlcStore
 import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncFieldValue
 import team.pharos.sync.model.SyncResult
@@ -1418,7 +1419,9 @@ class MessagesSyncController(
             val raw = skipped.reason.trim()
             val lower = raw.lowercase(Locale.ROOT)
             val message = when {
-                raw.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(raw) -> localized(
+                raw.isEmpty() ||
+                    TECHNICAL_JARGON_REGEX.containsMatchIn(raw) ||
+                    !SyncErrorFormatter.isSafeUserMessage(raw) -> localized(
                     isRussian,
                     "Синхронизация пропущена",
                     "Sync skipped"
@@ -1505,7 +1508,10 @@ class MessagesSyncController(
 
         private fun sanitizeUnknownFailureMessage(raw: String, isRussian: Boolean): String {
             val trimmed = raw.trim()
-            if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
+            if (trimmed.isEmpty() ||
+                TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed) ||
+                !SyncErrorFormatter.isSafeUserMessage(trimmed)
+            ) {
                 return localizedDefaultSyncFailure(isRussian)
             }
             return trimmed

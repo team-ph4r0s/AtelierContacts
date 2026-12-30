@@ -5,7 +5,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -61,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.Locale
 import kotlinx.coroutines.launch
 import team.pharos.common.SupportLinks
@@ -83,8 +84,10 @@ import team.pharos.suite.R
 import team.pharos.suite.catalog.SuiteCatalog
 
 private const val ALLOWED_GITHUB_HOST = "github.com"
-private const val ALLOWED_GITHUB_PATH_PREFIX = "/team-ph4r0s/"
+private const val ALLOWED_GITHUB_ORG = "team-ph4r0s"
+private const val MAX_GITHUB_URL_LENGTH = 512
 private const val SUITE_APP_DISPLAY_NAME = "Pharos Suite"
+private val NAV_REPO_SEGMENT_REGEX = Regex("^[A-Za-z0-9._-]+$")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -600,31 +603,47 @@ private fun PermissionPointRow(
     }
 }
 
-private fun validateGitHubOrgUrl(rawUrl: String): String? {
+internal fun validateGitHubOrgUrl(rawUrl: String): String? {
     val trimmed = rawUrl.trim()
-    if (trimmed.isEmpty()) return null
-    if (trimmed.any { it.isWhitespace() || it.isISOControl() || it == '\\' }) return null
-    val uri = Uri.parse(trimmed)
-    val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
-    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
-    val path = uri.path ?: return null
-    val encodedPath = uri.encodedPath?.lowercase(Locale.ROOT) ?: return null
-    if (scheme != "https") return null
-    if (host != ALLOWED_GITHUB_HOST) return null
-    if (uri.userInfo != null) return null
-    if (uri.port != -1 && uri.port != 443) return null
-    if (!path.startsWith(ALLOWED_GITHUB_PATH_PREFIX, ignoreCase = true)) return null
-    if (encodedPath.contains("..") ||
-        encodedPath.contains("%2e") ||
-        encodedPath.contains("%2f") ||
-        encodedPath.contains("%5c")
+    if (trimmed.isEmpty() || trimmed.length > MAX_GITHUB_URL_LENGTH) return null
+    if (trimmed.any { ch ->
+            ch.isWhitespace() ||
+                ch.isISOControl() ||
+                ch == '\\' ||
+                ch == '\u061C' ||
+                ch in '\u200B'..'\u200F' ||
+                ch in '\u202A'..'\u202E' ||
+                ch in '\u2066'..'\u2069' ||
+                ch == '\uFEFF'
+        }
     ) {
         return null
     }
-    return trimmed
+    val lower = trimmed.lowercase(Locale.ROOT)
+    if ("%2e" in lower || "%2f" in lower || "%5c" in lower || "%00" in lower || "%0a" in lower || "%0d" in lower) {
+        return null
+    }
+    val uri = try {
+        URI(trimmed)
+    } catch (_: URISyntaxException) {
+        return null
+    }
+    if (!uri.scheme.equals("https", ignoreCase = true)) return null
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+    if (host != ALLOWED_GITHUB_HOST || host.endsWith('.')) return null
+    val rawAuthority = uri.rawAuthority ?: return null
+    if (uri.rawUserInfo != null || '@' in rawAuthority || rawAuthority.endsWith(':')) return null
+    if (uri.port != -1) return null
+    if (uri.rawQuery != null || uri.rawFragment != null) return null
+    val rawPath = uri.rawPath ?: return null
+    if ("//" in rawPath || ".." in rawPath) return null
+    val segments = rawPath.split('/').filter { it.isNotEmpty() }
+    if (segments.size < 2 || !segments[0].equals(ALLOWED_GITHUB_ORG, ignoreCase = true)) return null
+    if (!NAV_REPO_SEGMENT_REGEX.matches(segments[1]) || segments.any { it == "." || it == ".." }) return null
+    return "https://$ALLOWED_GITHUB_HOST$rawPath"
 }
 
-private fun validateAboutUrl(rawUrl: String): String? {
+internal fun validateAboutUrl(rawUrl: String): String? {
     val trimmed = rawUrl.trim()
     if (trimmed == SupportLinks.DONATION_URL || trimmed == SupportLinks.ORG_URL) {
         return trimmed

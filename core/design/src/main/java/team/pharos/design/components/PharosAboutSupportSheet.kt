@@ -34,6 +34,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
+import java.net.URI
+import java.net.URISyntaxException
 import java.util.Locale
 import team.pharos.common.SupportLinks
 import team.pharos.design.theme.PharosTheme
@@ -41,6 +43,7 @@ import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 
 private const val LICENSE_LABEL = "GPL-3.0-or-later (§7(b))"
+private const val MAX_EXTERNAL_URL_LENGTH = 2048
 
 private val PharosOrgHandlesFallback = listOf(
     "@team-ph4r0s",
@@ -299,12 +302,39 @@ fun PharosAboutSupportContent(
     }
 }
 
+internal fun isSafeExternalHttpsUrl(rawUrl: String): Boolean {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty() || trimmed.length > MAX_EXTERNAL_URL_LENGTH) return false
+    if (trimmed.any { ch ->
+            ch.isWhitespace() ||
+                ch.isISOControl() ||
+                ch == '\\' ||
+                ch == '\u061C' ||
+                ch in '\u200B'..'\u200F' ||
+                ch in '\u202A'..'\u202E' ||
+                ch in '\u2066'..'\u2069' ||
+                ch == '\uFEFF'
+        }
+    ) {
+        return false
+    }
+    val uri = try {
+        URI(trimmed)
+    } catch (_: URISyntaxException) {
+        return false
+    }
+    if (!uri.scheme.equals("https", ignoreCase = true)) return false
+    if (uri.rawUserInfo != null) return false
+    val rawAuthority = uri.rawAuthority ?: return false
+    if ('@' in rawAuthority || rawAuthority.endsWith(':')) return false
+    val host = uri.host?.lowercase(Locale.ROOT) ?: return false
+    return host.isNotEmpty() && !host.endsWith('.') && ".." !in host
+}
+
 fun openExternalUrl(context: Context, url: String): Boolean {
     val trimmed = url.trim()
-    if (trimmed.isEmpty()) return false
+    if (!isSafeExternalHttpsUrl(trimmed)) return false
     val uri = trimmed.toUri()
-    val scheme = uri.scheme?.lowercase(Locale.ROOT)
-    if (scheme != "https" && scheme != "http") return false
 
     val intent = Intent(Intent.ACTION_VIEW, uri).apply {
         addCategory(Intent.CATEGORY_BROWSABLE)
@@ -317,6 +347,9 @@ fun openExternalUrl(context: Context, url: String): Boolean {
         context.startActivity(intent)
         true
     } catch (_: ActivityNotFoundException) {
+        copyToClipboard(context, label = "URL", text = trimmed)
+        false
+    } catch (_: SecurityException) {
         copyToClipboard(context, label = "URL", text = trimmed)
         false
     }

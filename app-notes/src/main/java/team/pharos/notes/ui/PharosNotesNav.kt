@@ -148,6 +148,7 @@ import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.PharosHaptics
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosCornerRadius
@@ -2935,6 +2936,7 @@ private fun UnlockNoteDialog(
         title = { Text(text = stringResource(R.string.notes_unlock_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+                PharosPrivacyShield(enabled = true)
                 Text(
                     text = stringResource(R.string.notes_unlock_dialog_desc, noteTitle),
                     style = MaterialTheme.typography.bodyMedium,
@@ -2960,6 +2962,7 @@ private fun UnlockNoteDialog(
                     },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
                         imeAction = ImeAction.Done,
                     ),
                     keyboardActions = KeyboardActions(
@@ -3194,6 +3197,7 @@ private fun NotesVaultPassphraseDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+                PharosPrivacyShield(enabled = true)
                 Text(
                     text = bodyText,
                     style = MaterialTheme.typography.bodyMedium,

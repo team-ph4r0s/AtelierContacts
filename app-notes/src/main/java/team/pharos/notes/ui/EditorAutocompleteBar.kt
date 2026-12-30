@@ -307,7 +307,7 @@ private fun AutocompleteSuggestionPill(
     }
 }
 
-private fun filterWikilinkSuggestions(
+internal fun filterWikilinkSuggestions(
     notes: List<NoteItem>,
     currentNoteId: Long,
     query: String
@@ -315,7 +315,7 @@ private fun filterWikilinkSuggestions(
     val normalizedQuery = query.trim().lowercase(Locale.ROOT)
     val eligible = notes
         .asSequence()
-        .filter { !it.isTrashed && it.id != currentNoteId && it.title.isNotBlank() }
+        .filter { !it.isTrashed && !it.isLocked && !it.hasEncryptedPayload && it.id != currentNoteId && it.title.isNotBlank() }
         .distinctBy { it.title.trim().lowercase(Locale.ROOT) }
         .filter { note ->
             normalizedQuery.isEmpty() ||

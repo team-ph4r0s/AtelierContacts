@@ -97,6 +97,7 @@ import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
 import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.haptics.PharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -686,6 +687,7 @@ internal fun ClockVaultPassphraseDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
             ) {
+                PharosPrivacyShield(enabled = true)
                 Text(bodyText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ClockPassphraseField(
                     value = passphrase,

@@ -16,6 +16,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import team.pharos.common.SupportLinks
 import team.pharos.design.chrome.PharosNavLabelSpec
 import team.pharos.design.chrome.formatPharosNavBadgeCount
 import team.pharos.design.chrome.resolvePharosNavLabelSpec
@@ -35,6 +36,7 @@ import team.pharos.design.components.extractReleaseDate
 import team.pharos.design.components.filterGuideSections
 import team.pharos.design.components.guideSectionLazyItemIndex
 import team.pharos.design.components.isRussianGuideLocale
+import team.pharos.design.components.isSafeExternalHttpsUrl
 import team.pharos.design.components.nextGuideSectionExpanded
 import team.pharos.design.components.resolveGuideLocale
 import team.pharos.design.components.resolveGuideSectionExpanded
@@ -382,6 +384,40 @@ class DesignWave28Test {
         val screenSource = File(componentsDir, "PharosHelpGuideScreen.kt").readText(Charsets.UTF_8)
         assertTrue("PharosHelpGuideScreen.kt must use stable key", screenSource.contains("key ="))
         assertTrue("PharosHelpGuideScreen.kt must use contentType", screenSource.contains("contentType ="))
+    }
+
+    @Test
+    fun externalUrlGuardAllowsOfficialHttpsLinksAndBlocksCleartextOrHostileUris() {
+        val allowed = listOf(
+            SupportLinks.DONATION_URL,
+            SupportLinks.REPO_URL,
+            SupportLinks.ORG_URL,
+            SupportLinks.PRIVACY_URL,
+            "https://github.com/team-ph4r0s/PharosSuite"
+        )
+        for (url in allowed) {
+            assertTrue("Expected HTTPS URL to be allowed: $url", isSafeExternalHttpsUrl(url))
+        }
+
+        val blocked = listOf(
+            "",
+            "   ",
+            "http://github.com/team-ph4r0s",
+            "http://app.lava.top/team_pharos",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "content://team.pharos.provider/item",
+            "intent://scan/#Intent;scheme=https;end",
+            "https://user:pass@github.com/team-ph4r0s",
+            "https://github.com./team-ph4r0s",
+            "https://github.com:/team-ph4r0s",
+            "https://github.com/a\\b",
+            "https://github.com/a\nb",
+            "https://github.com/a\u202Eb"
+        )
+        for (url in blocked) {
+            assertFalse("Expected URL to be blocked: $url", isSafeExternalHttpsUrl(url))
+        }
     }
 
     private fun extractCallBlocks(source: String, functionName: String): List<String> {

@@ -134,6 +134,7 @@ import team.pharos.design.components.PharosAvatar
 import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -165,7 +166,7 @@ private const val TABULAR_NUMBERS = "tnum"
 private const val LARGE_FONT_SCALE_THRESHOLD = 1.3f
 private const val RECORDINGS_ACTION_COOLDOWN_MS = 450L
 private const val RECORDINGS_STAR_COOLDOWN_MS = 350L
-private const val VAULT_EXPORT_TEMP_DIR_NAME = "vault_export_tmp"
+private const val VAULT_EXPORT_TEMP_DIR_NAME = EncryptedRecordingStore.VAULT_EXPORT_TEMP_DIR_NAME
 private const val VAULT_EXPORT_BUFFER_BYTES = 32 * 1024
 private const val VAULT_EXPORT_MIME_TYPE = "application/octet-stream"
 private const val VAULT_EXPORT_PREFIX = "pharos_recordings_vault"
@@ -1422,6 +1423,12 @@ private fun RecordingVaultPassphraseDialog(
     val hideCd = if (isRu) "Скрыть пароль" else "Hide passphrase"
     val confirmLabel = if (isRu) "Выбрать файл" else "Choose file"
 
+    DisposableEffect(Unit) {
+        onDispose {
+            passphrase = ""
+        }
+    }
+
     AlertDialog(
         onDismissRequest = {
             passphrase = ""
@@ -1438,6 +1445,7 @@ private fun RecordingVaultPassphraseDialog(
             )
         },
         text = {
+            PharosPrivacyShield(enabled = true)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

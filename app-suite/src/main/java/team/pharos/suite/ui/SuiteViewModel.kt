@@ -482,9 +482,10 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             updateItemStage(entry.id, InstallStage.VerifyingSha256)
-            val isEditionSwitch = item.installed.isInstalled &&
-                item.installed.detectedEdition != null &&
-                item.installed.detectedEdition != targetEdition
+            val freshInstalled = InstalledAppInspector.inspect(appContext, entry)
+            val isEditionSwitch = freshInstalled.isInstalled &&
+                freshInstalled.detectedEdition != null &&
+                freshInstalled.detectedEdition != targetEdition
 
             val verification = ApkIntegrityVerifier.verifyApk(
                 context = appContext,
@@ -492,7 +493,7 @@ class SuiteViewModel(application: Application) : AndroidViewModel(application) {
                 expectedSha256Hex = expectedHash,
                 entry = entry,
                 expectedEdition = targetEdition,
-                installedVersionCode = if (item.installed.isInstalled) item.installed.versionCode else 0L,
+                installedVersionCode = if (freshInstalled.isInstalled) freshInstalled.versionCode else 0L,
                 isEditionSwitch = isEditionSwitch
             )
 

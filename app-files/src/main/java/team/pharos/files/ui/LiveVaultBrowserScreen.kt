@@ -137,6 +137,7 @@ import team.pharos.design.components.PharosEmptyState
 import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -1653,6 +1654,7 @@ private fun VaultChangePasswordDialog(
             )
         },
         text = {
+            PharosPrivacyShield(enabled = true)
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)

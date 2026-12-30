@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import team.pharos.common.SafFileHelper
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -386,6 +387,7 @@ internal fun CreateArchiveDialog(
             )
         },
         text = {
+            PharosPrivacyShield(enabled = needsPassphrase)
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)
@@ -654,6 +656,7 @@ internal fun ExtractVaultPassphraseDialog(
             )
         },
         text = {
+            PharosPrivacyShield(enabled = true)
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)

@@ -521,7 +521,9 @@ fun NoteEditorScreen(
     }
     val wikilinkCandidates = remember(allNotes, persistedNoteId) {
         val excl = if (persistedNoteId > 0L) persistedNoteId else -1L
-        allNotes.filter { !it.isTrashed && it.title.isNotBlank() && it.id != excl }.sortedByDescending { it.updatedAtMillis }
+        allNotes
+            .filter { !it.isTrashed && !it.isLocked && !it.hasEncryptedPayload && it.title.isNotBlank() && it.id != excl }
+            .sortedByDescending { it.updatedAtMillis }
     }
     fun handleLinkToolbarClick() {
         if (!bodyField.selection.collapsed || wikilinkCandidates.isEmpty()) applyWrap("[[", "]]") else openOverlay(ActiveEditorOverlay.LINK)

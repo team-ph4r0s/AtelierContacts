@@ -57,6 +57,7 @@ import team.pharos.design.components.PharosInsetDivider
 import team.pharos.design.components.PharosListRow
 import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.haptics.PharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.sync.network.NetworkAuditEntry
@@ -573,6 +574,7 @@ private fun CalendarVaultPassphraseDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
+                PharosPrivacyShield(enabled = true)
                 Text(
                     text = bodyText,
                     style = MaterialTheme.typography.bodyMedium,

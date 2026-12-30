@@ -14,6 +14,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.security.SecureRandom
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -455,6 +456,7 @@ class EncryptedRecordingStore(
         const val RECORDINGS_DIR_NAME = "recordings"
         const val DEFAULT_PLAYBACK_DIR_NAME = "playback"
         const val SHARED_DIR_NAME = "shared"
+        const val VAULT_EXPORT_TEMP_DIR_NAME = "vault_export_tmp"
         const val SHARED_FILE_PREFIX = "pharos_recording_"
         const val RECORDING_EXTENSION = ".phrec"
 
@@ -477,10 +479,17 @@ class EncryptedRecordingStore(
             '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
         )
 
+        internal fun isSymbolicLinkSafe(file: File): Boolean = try {
+            Files.isSymbolicLink(file.toPath())
+        } catch (_: Exception) {
+            false
+        }
+
         internal fun wipeFileBlocking(file: File?) {
             if (file == null) return
+            val isSymlink = isSymbolicLinkSafe(file)
             try {
-                if (!file.exists()) return
+                if (isSymlink || !file.exists()) return
                 if (file.isFile) {
                     val targetBytes = file.length()
                     if (targetBytes > 0L) {
@@ -505,7 +514,7 @@ class EncryptedRecordingStore(
                 // Best-effort overwrite; proceed to delete below.
             } finally {
                 try {
-                    if (file.exists()) {
+                    if (isSymlink || file.exists()) {
                         file.delete()
                     }
                 } catch (_: Exception) {
@@ -515,11 +524,11 @@ class EncryptedRecordingStore(
         }
 
         internal fun wipeSharedCopiesForRecording(sharedDir: File, recordingId: Long) {
-            if (recordingId <= 0L || !sharedDir.exists() || !sharedDir.isDirectory) return
+            if (recordingId <= 0L || !sharedDir.exists() || !sharedDir.isDirectory || isSymbolicLinkSafe(sharedDir)) return
             val prefix = "$SHARED_FILE_PREFIX${recordingId}."
             val children = sharedDir.listFiles() ?: return
             for (child in children) {
-                if (child.isFile && child.name.startsWith(prefix)) {
+                if ((isSymbolicLinkSafe(child) || child.isFile) && child.name.startsWith(prefix)) {
                     wipeFileBlocking(child)
                 }
             }

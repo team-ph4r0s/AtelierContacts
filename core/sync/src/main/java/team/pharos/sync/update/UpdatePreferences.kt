@@ -67,7 +67,7 @@ class UpdatePreferences(context: Context) {
 
     fun shouldRunScheduledCheck(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
         return team.pharos.sync.update.shouldRunScheduledCheck(
-            intervalDays = getIntervalDays(),
+            intervalDays = getInterval().days,
             lastCheckEpochMs = getLastCheckEpochMs(),
             nowEpochMs = nowEpochMs
         )

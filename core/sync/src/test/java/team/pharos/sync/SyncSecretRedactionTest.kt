@@ -16,6 +16,8 @@ import team.pharos.sync.db.SyncConflictEntity
 import team.pharos.sync.db.SyncDao
 import team.pharos.sync.db.SyncItemEntity
 import team.pharos.sync.db.SyncProviderConfigEntity
+import team.pharos.sync.model.SyncErrorCode
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.network.HostAllowlist
 import team.pharos.sync.network.HostNotAllowedException
 import team.pharos.sync.network.HttpRequest
@@ -32,6 +34,7 @@ import team.pharos.sync.oauth.PharosOAuthManager
 import team.pharos.sync.providers.WebDavConfig
 import team.pharos.sync.ui.WebDavConfigDraft
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 
 class SyncSecretRedactionTest {
 
@@ -447,6 +450,32 @@ class SyncSecretRedactionTest {
             "/<redacted>/file",
             PersistentNetworkAudit.sanitizePathForAudit("https://dav.example.org/path;token%3DMAT_ENC/file")
         )
+    }
+
+    @Test
+    fun syncErrorFormatterBlocksOAuthTokensBareUserinfoAndPassphrasesWithoutBreakingProse() {
+        val unknownEn = SyncErrorFormatter.format(SyncErrorCode.UNKNOWN, locale = Locale.ENGLISH)
+        val sensitiveInputs = listOf(
+            "Failed with OAuth y0_AgAAAA_secret_123",
+            "Proxy rejected OAuth%20y0_AgAAAA_99",
+            "Could not reach alice:hunter2@10.0.0.5:443",
+            "Could not reach alice:s3cr3t@[2001:db8::1]:443",
+            "Rejected passphrase=topsecretvalue",
+            "Invalid private_key: MIIEvQIBADANBgkqhkiG9w0"
+        )
+        for (raw in sensitiveInputs) {
+            assertFalse("Expected isSafeUserMessage=false for: $raw", SyncErrorFormatter.isSafeUserMessage(raw))
+            val formatted = SyncErrorFormatter.formatSyncMessage(raw, locale = Locale.ENGLISH)
+            assertEquals("Expected generic UNKNOWN fallback for: $raw", unknownEn, formatted)
+        }
+
+        val ruProse = SyncErrorFormatter.formatSyncMessage(
+            raw = "Снимок синхронизации через SAF и OAuth защищён E2EE",
+            locale = Locale.forLanguageTag("ru-RU")
+        )
+        assertTrue(SyncErrorFormatter.isSafeUserMessage(ruProse))
+        assertFalse(ruProse.contains("OAuth", ignoreCase = true))
+        assertTrue(ruProse.contains("вход в облако", ignoreCase = true))
     }
 
     private class RecordingSyncDao : SyncDao {

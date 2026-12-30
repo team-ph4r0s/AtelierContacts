@@ -59,6 +59,7 @@ import team.pharos.dialer.telecom.BlocklistMatcher
 import team.pharos.dialer.telecom.DefaultDialerHelper
 import team.pharos.dialer.telecom.PharosCallScreeningService
 import team.pharos.dialer.telecom.SimAccountInfo
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.ui.SyncSetupUiState
@@ -1106,8 +1107,11 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                         is SyncResult.Skipped -> {
-                            val message = result.reason.ifBlank {
-                                appContext.getString(R.string.sync_failed)
+                            val rawReason = result.reason.trim()
+                            val message = if (rawReason.isNotEmpty() && SyncErrorFormatter.isSafeUserMessage(rawReason)) {
+                                rawReason
+                            } else {
+                                localized("Синхронизация пропущена", "Sync skipped")
                             }
                             _syncSetupState.value = syncController.buildSyncSetupUiState(
                                 passphraseConfigured = sessionPassphraseConfigured,
@@ -1117,7 +1121,10 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
                             postSnackbar(message)
                         }
                         is SyncResult.Failure -> {
-                            val message = result.message.ifBlank {
+                            val rawMessage = result.message.trim()
+                            val message = if (rawMessage.isNotEmpty() && SyncErrorFormatter.isSafeUserMessage(rawMessage)) {
+                                rawMessage
+                            } else {
                                 appContext.getString(R.string.sync_failed)
                             }
                             _syncSetupState.value = syncController.buildSyncSetupUiState(

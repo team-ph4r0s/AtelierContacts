@@ -263,6 +263,9 @@ object NotesSyncCodec {
         for (note in sortedNotes) {
             validateNote(note)
             val hlc = clock.tick().toString()
+            val effectiveLocked = note.isLocked || note.encryptedPayload != null
+            val safeContent = if (effectiveLocked) "" else note.contentMarkdown
+            val safeTags = if (effectiveLocked) "" else note.tagsCsv
             val encodedPayload = note.encryptedPayload?.let { payload ->
                 base64Encoder.encodeToString(payload)
             }
@@ -275,13 +278,13 @@ object NotesSyncCodec {
                         "uid" to SyncFieldValue(note.uid, hlc),
                         "notebookId" to SyncFieldValue(note.notebookId.toString(), hlc),
                         "title" to SyncFieldValue(note.title, hlc),
-                        "contentMarkdown" to SyncFieldValue(note.contentMarkdown, hlc),
-                        "tagsCsv" to SyncFieldValue(note.tagsCsv, hlc),
+                        "contentMarkdown" to SyncFieldValue(safeContent, hlc),
+                        "tagsCsv" to SyncFieldValue(safeTags, hlc),
                         "colorArgb" to SyncFieldValue(note.colorArgb.toString(), hlc),
                         "isPinned" to SyncFieldValue(note.isPinned.toString(), hlc),
                         "isArchived" to SyncFieldValue(note.isArchived.toString(), hlc),
                         "isTrashed" to SyncFieldValue(note.isTrashed.toString(), hlc),
-                        "isLocked" to SyncFieldValue(note.isLocked.toString(), hlc),
+                        "isLocked" to SyncFieldValue(effectiveLocked.toString(), hlc),
                         "encryptedPayload" to optionalField(encodedPayload, hlc),
                         "createdAtMillis" to SyncFieldValue(note.createdAtMillis.toString(), hlc),
                         "updatedAtMillis" to SyncFieldValue(note.updatedAtMillis.toString(), hlc),
@@ -388,17 +391,18 @@ object NotesSyncCodec {
 
     private fun writeNote(writer: BoundedBinaryWriter, note: NoteEntity) {
         validateNote(note)
+        val effectiveLocked = note.isLocked || note.encryptedPayload != null
         writer.writeLong(note.id)
         writer.writeString(note.uid, MAX_UID_BYTES)
         writer.writeLong(note.notebookId)
         writer.writeString(note.title, MAX_TITLE_BYTES)
-        writer.writeString(note.contentMarkdown, MAX_CONTENT_BYTES)
-        writer.writeString(note.tagsCsv, MAX_TAGS_BYTES)
+        writer.writeString(if (effectiveLocked) "" else note.contentMarkdown, MAX_CONTENT_BYTES)
+        writer.writeString(if (effectiveLocked) "" else note.tagsCsv, MAX_TAGS_BYTES)
         writer.writeInt(note.colorArgb)
         writer.writeBoolean(note.isPinned)
         writer.writeBoolean(note.isArchived)
         writer.writeBoolean(note.isTrashed)
-        writer.writeBoolean(note.isLocked)
+        writer.writeBoolean(effectiveLocked)
         writer.writeNullableBytes(note.encryptedPayload, MAX_ENCRYPTED_PAYLOAD_BYTES)
         writer.writeLong(note.createdAtMillis)
         writer.writeLong(note.updatedAtMillis)

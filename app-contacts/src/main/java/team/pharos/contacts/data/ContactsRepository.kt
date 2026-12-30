@@ -92,7 +92,7 @@ class ContactsRepository(
                 ContactsLoadResult.PermissionRequired
             } else {
                 ContactsLoadResult.Error(
-                    message = error.message?.takeIf { it.isNotBlank() }.orEmpty(),
+                    message = "",
                     cause = error
                 )
             }

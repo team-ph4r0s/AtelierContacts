@@ -34,7 +34,9 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="pharos-suite" />
+                <data
+                    android:scheme="pharos-suite"
+                    android:host="app" />
             </intent-filter>
         </activity>
 

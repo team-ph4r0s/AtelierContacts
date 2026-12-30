@@ -63,6 +63,7 @@ import team.pharos.contacts.data.SimReadResult
 import team.pharos.contacts.data.TrashedContactEntity
 import team.pharos.contacts.data.UndoOperationLogEntity
 import team.pharos.contacts.data.WriteResult
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
 import team.pharos.sync.ui.SyncSetupUiState
@@ -79,6 +80,19 @@ internal fun shouldRegisterContactsObserver(
     isAlreadyRegistered: Boolean,
     isCleared: Boolean = false
 ): Boolean = hasReadPermission && !isAlreadyRegistered && !isCleared
+
+internal fun sanitizeContactsUiErrorMessage(
+    raw: String?,
+    fallback: String,
+    isRussian: Boolean = Locale.getDefault().language == "ru"
+): String {
+    val message = raw?.trim().orEmpty()
+    if (message.isEmpty() || !SyncErrorFormatter.isSafeUserMessage(message)) return fallback
+    if (isRussian && message.none { it in '\u0400'..'\u04FF' || it in '\u0500'..'\u052F' }) {
+        return fallback
+    }
+    return message
+}
 
 class ContactsViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = ContactsRepository(application)
@@ -498,7 +512,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                             isLoading = false,
                             canWriteContacts = writeGranted,
                             errorMessage = if (shouldShowError) {
-                                result.message.takeIf { it.isNotBlank() } ?: ""
+                                sanitizeUiMessage(result.message, fallback = "")
                             } else {
                                 state.errorMessage
                             }
@@ -620,13 +634,14 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             toggleFavoriteGuard.runOrSkip(contact.id) {
                 val updated = contact.copy(favorite = !contact.favorite)
+                val updateFallback = localized("Не удалось обновить контакт", "Failed to update contact")
                 val result = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
                         writeManager.updateContactResult(updated)
                     }
                 }.getOrElse { error ->
                     WriteResult.Failure(
-                        message = error.message ?: localized("Не удалось обновить контакт", "Failed to update contact"),
+                        message = safeErrorMessage(error, updateFallback),
                         cause = error
                     )
                 }
@@ -643,7 +658,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
 
                     is WriteResult.Failure -> {
-                        postSnackbar(result.message, isUndoable = false)
+                        postSnackbar(sanitizeUiMessage(result.message, updateFallback), isUndoable = false)
                     }
                 }
             }
@@ -765,6 +780,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     null
                 }
+                val saveFallback = localized("Не удалось сохранить контакт", "Failed to save contact")
                 val result = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
                         val writeResult = if (isCreate) {
@@ -805,7 +821,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
                 }.getOrElse { error ->
                     WriteResult.Failure(
-                        message = error.message ?: localized("Не удалось сохранить контакт", "Failed to save contact"),
+                        message = safeErrorMessage(error, saveFallback),
                         cause = error
                     )
                 }
@@ -817,7 +833,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
 
                     is WriteResult.Failure -> {
-                        postSnackbar(result.message, isUndoable = false)
+                        postSnackbar(sanitizeUiMessage(result.message, saveFallback), isUndoable = false)
                     }
                 }
             }
@@ -1054,6 +1070,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
         val preMergeSnapshots = cluster.contacts.toList()
         viewModelScope.launch {
             mergeClusterGuard.runOrSkip {
+                val mergeFallback = localized("Не удалось объединить контакты", "Failed to merge contacts")
                 val outcome = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
                         val keeperId = mergedContact.id.takeIf { candidateId ->
@@ -1077,7 +1094,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
                 }.getOrElse { error ->
                     WriteResult.Failure(
-                        message = error.message ?: localized("Не удалось объединить контакты", "Failed to merge contacts"),
+                        message = safeErrorMessage(error, mergeFallback),
                         cause = error
                     )
                 }
@@ -1088,7 +1105,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
 
                     is WriteResult.Failure -> {
-                        postSnackbar(outcome.message)
+                        postSnackbar(sanitizeUiMessage(outcome.message, mergeFallback))
                     }
                 }
             }
@@ -1098,6 +1115,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
     fun restoreTrashedContact(trashId: Long) {
         viewModelScope.launch {
             restoreTrashGuard.runOrSkip(trashId) {
+                val restoreFallback = localized("Не удалось восстановить контакт", "Failed to restore contact")
                 val result = runCatchingCancellable {
                     withContext(Dispatchers.IO) {
                         var writeOutcome: WriteResult? = null
@@ -1117,10 +1135,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                                             "Запись в корзине не найдена",
                                             "Trash item not found"
                                         )
-                                        else -> error.message ?: localized(
-                                            "Не удалось восстановить контакт",
-                                            "Failed to restore contact"
-                                        )
+                                        else -> safeErrorMessage(error, restoreFallback)
                                     },
                                     cause = error
                                 )
@@ -1129,7 +1144,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
                 }.getOrElse { error ->
                     WriteResult.Failure(
-                        message = error.message ?: localized("Не удалось восстановить контакт", "Failed to restore contact"),
+                        message = safeErrorMessage(error, restoreFallback),
                         cause = error
                     )
                 }
@@ -1140,7 +1155,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
 
                     is WriteResult.Failure -> {
-                        postSnackbar(result.message, isUndoable = false)
+                        postSnackbar(sanitizeUiMessage(result.message, restoreFallback), isUndoable = false)
                     }
                 }
             }
@@ -1225,7 +1240,10 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     _backupStatusMessage.value = message
                     postSnackbar(message)
                 }.onFailure { error ->
-                    val message = error.message ?: localized("Не удалось экспортировать vCard", "Failed to export vCard")
+                    val message = safeErrorMessage(
+                        error,
+                        localized("Не удалось экспортировать vCard", "Failed to export vCard")
+                    )
                     _backupStatusMessage.value = message
                     postSnackbar(message)
                 }
@@ -1260,7 +1278,10 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         refreshContacts()
                     }
                 }.onFailure { error ->
-                    val message = error.message ?: localized("Не удалось импортировать vCard", "Failed to import vCard")
+                    val message = safeErrorMessage(
+                        error,
+                        localized("Не удалось импортировать vCard", "Failed to import vCard")
+                    )
                     _backupStatusMessage.value = message
                     postSnackbar(message)
                 }
@@ -1288,7 +1309,10 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     _backupStatusMessage.value = message
                     postSnackbar(message)
                 }.onFailure { error ->
-                    val message = error.message ?: localized("Не удалось сохранить архив", "Failed to save encrypted backup")
+                    val message = safeErrorMessage(
+                        error,
+                        localized("Не удалось сохранить архив", "Failed to save encrypted backup")
+                    )
                     _backupStatusMessage.value = message
                     postSnackbar(message)
                 }
@@ -1326,7 +1350,10 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         refreshContacts()
                     }
                 }.onFailure { error ->
-                    val message = error.message ?: localized("Не удалось импортировать архив", "Failed to import encrypted backup")
+                    val message = safeErrorMessage(
+                        error,
+                        localized("Не удалось импортировать архив", "Failed to import encrypted backup")
+                    )
                     _backupStatusMessage.value = message
                     postSnackbar(message)
                 }
@@ -1380,7 +1407,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     postSnackbar(message)
                     refreshSyncSetupState(
                         passphraseConfigured = true,
-                        inlineError = error.message ?: message
+                        inlineError = safeErrorMessage(error, message)
                     )
                     return@runOrSkip
                 }
@@ -1411,14 +1438,21 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                     }
 
                     is SyncResult.Skipped -> {
-                        postSnackbar(syncResult.reason)
-                        refreshSyncSetupState(passphraseConfigured = true, inlineError = syncResult.reason)
+                        val reason = sanitizeUiMessage(
+                            syncResult.reason,
+                            localized("Синхронизация пропущена", "Sync skipped")
+                        )
+                        postSnackbar(reason)
+                        refreshSyncSetupState(passphraseConfigured = true, inlineError = reason)
                     }
 
                     is SyncResult.Failure -> {
                         val message = getStringRes(R.string.sync_failed)
                         postSnackbar(message)
-                        refreshSyncSetupState(passphraseConfigured = true, inlineError = syncResult.message)
+                        refreshSyncSetupState(
+                            passphraseConfigured = true,
+                            inlineError = sanitizeUiMessage(syncResult.message, message)
+                        )
                     }
                 }
             }
@@ -1480,8 +1514,7 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
                         }
                     }.getOrElse { error ->
                         SimReadResult.Unavailable(
-                            error.message?.takeIf { it.isNotBlank() }
-                                ?: getStringRes(R.string.sim_import_unavailable_desc)
+                            safeErrorMessage(error, getStringRes(R.string.sim_import_unavailable_desc))
                         )
                     }
                 } finally {
@@ -1948,6 +1981,23 @@ class ContactsViewModel(application: Application) : AndroidViewModel(application
 
     private fun getQuantityStringRes(resId: Int, quantity: Int, vararg formatArgs: Any): String =
         getApplication<Application>().resources.getQuantityString(resId, quantity, *formatArgs)
+
+    private fun safeErrorMessage(error: Throwable, fallback: String): String =
+        sanitizeUiMessage(error.message, fallback)
+
+    private fun sanitizeUiMessage(raw: String?, fallback: String): String {
+        if (raw == ContactsSystemWriteManager.ERROR_WRITE_PERMISSION_DENIED) {
+            return localized(
+                "Требуется разрешение на изменение контактов",
+                "Permission to modify contacts is required"
+            )
+        }
+        return sanitizeContactsUiErrorMessage(
+            raw = raw,
+            fallback = fallback,
+            isRussian = Locale.getDefault().language == "ru"
+        )
+    }
 
     private fun localized(ru: String, en: String): String =
         if (Locale.getDefault().language == "ru") ru else en

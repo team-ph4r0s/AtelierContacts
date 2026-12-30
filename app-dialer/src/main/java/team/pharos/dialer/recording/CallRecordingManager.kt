@@ -675,8 +675,10 @@ class CallRecordingManager(context: Context) {
         val recTmpDir = File(appContext.cacheDir, TEMP_DIR_NAME)
         val playbackDir = File(appContext.cacheDir, EncryptedRecordingStore.DEFAULT_PLAYBACK_DIR_NAME)
         val sharedDir = File(appContext.cacheDir, EncryptedRecordingStore.SHARED_DIR_NAME)
+        val vaultExportDir = File(appContext.cacheDir, EncryptedRecordingStore.VAULT_EXPORT_TEMP_DIR_NAME)
         sweepDirectoryFiles(recTmpDir, excludedCanonicalPath = activeTempPath)
         sweepDirectoryFiles(playbackDir, excludedCanonicalPath = null)
+        sweepDirectoryFiles(vaultExportDir, excludedCanonicalPath = null)
         sweepDirectoryFiles(
             dir = sharedDir,
             excludedCanonicalPath = null,
@@ -865,9 +867,13 @@ class CallRecordingManager(context: Context) {
             maxAgeMs: Long = 0L,
             nowMillis: Long = System.currentTimeMillis()
         ) {
-            if (!dir.exists() || !dir.isDirectory) return
+            if (!dir.exists() || !dir.isDirectory || EncryptedRecordingStore.isSymbolicLinkSafe(dir)) return
             val children = dir.listFiles() ?: return
             for (child in children) {
+                if (EncryptedRecordingStore.isSymbolicLinkSafe(child)) {
+                    EncryptedRecordingStore.wipeFileBlocking(child)
+                    continue
+                }
                 if (!child.isFile) continue
                 val childCanonical = runCatching { child.canonicalPath }.getOrNull()
                 if (excludedCanonicalPath != null && childCanonical == excludedCanonicalPath) continue

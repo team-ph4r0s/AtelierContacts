@@ -95,6 +95,7 @@ import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.LocalPharosHaptics
 import team.pharos.design.haptics.PharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosSpacing
 import team.pharos.design.tokens.PharosTabContainer
@@ -1180,10 +1181,18 @@ private fun BackupPassphraseDialog(
         onDismiss()
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            passphrase = ""
+            confirmPassphrase = ""
+        }
+    }
+
     AlertDialog(
         onDismissRequest = clearAndDismiss,
         title = { Text(text = title) },
         text = {
+            PharosPrivacyShield(enabled = true)
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)

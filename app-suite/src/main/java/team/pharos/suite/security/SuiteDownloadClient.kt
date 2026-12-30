@@ -9,6 +9,7 @@ import java.io.OutputStream
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
+import java.nio.file.Files
 import java.util.Locale
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
@@ -419,6 +420,11 @@ class SuiteDownloadClient(
             "release-assets.githubusercontent.com",
         )
 
+        private val CDN_REDIRECT_HOSTS: Set<String> = setOf(
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+        )
+
         private val REDIRECT_STATUS_CODES: Set<Int> = setOf(301, 302, 303, 307, 308)
         private val SAFE_TOKEN_REGEX = Regex("^[A-Za-z0-9._-]+$")
         private val FORBIDDEN_ENCODED_SUBSTRINGS = listOf("%2f", "%5c", "%00", "%2e")
@@ -457,9 +463,30 @@ class SuiteDownloadClient(
 
             return if (isInitialHop) {
                 isAllowedInitialHop(host, rawUrl, uri, rawPath, expectedRepo, expectedFileName)
+            } else if (host == INITIAL_HOST) {
+                isAllowedGitHubRedirectHop(host, rawUrl, uri, rawPath, expectedRepo, expectedFileName)
             } else {
-                host in ALLOWED_HOSTS
+                host in CDN_REDIRECT_HOSTS
             }
+        }
+
+        private fun isAllowedGitHubRedirectHop(
+            host: String,
+            rawUrl: String,
+            uri: URI,
+            rawPath: String,
+            expectedRepo: String?,
+            expectedFileName: String?,
+        ): Boolean {
+            if (uri.rawQuery != null || '?' in rawUrl) return false
+            if (expectedRepo != null || expectedFileName != null) {
+                return isAllowedInitialHop(host, rawUrl, uri, rawPath, expectedRepo, expectedFileName)
+            }
+            val orgPrefix = "/$GITHUB_ORG/"
+            if (!rawPath.startsWith(orgPrefix)) return false
+            val remainder = rawPath.substring(orgPrefix.length)
+            val repoSegment = remainder.substringBefore('/')
+            return validateSafeToken(repoSegment) != null
         }
 
         private fun isAllowedInitialHop(
@@ -529,6 +556,10 @@ class SuiteDownloadClient(
             val children = dir.listFiles() ?: return 0L
             var freedBytes = 0L
             for (child in children) {
+                if (Files.isSymbolicLink(child.toPath())) {
+                    deleteQuietly(child)
+                    continue
+                }
                 val canonicalChild = try {
                     child.canonicalFile
                 } catch (_: IOException) {

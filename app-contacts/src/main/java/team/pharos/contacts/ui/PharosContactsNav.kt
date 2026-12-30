@@ -110,6 +110,7 @@ import team.pharos.design.components.PharosAboutSupportContent
 import team.pharos.design.components.PharosUpdateChangelogDialog
 import team.pharos.design.components.openExternalUrl
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.theme.PharosThemeMode
 import team.pharos.design.tokens.PharosSpacing
@@ -1762,6 +1763,7 @@ private fun SyncPassphrasePromptDialog(
             )
         },
         text = {
+            PharosPrivacyShield(enabled = true)
             Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
                 Text(
                     text = navLocalized(
@@ -1887,6 +1889,7 @@ private fun TransferVaultPassphraseDialog(
             )
         },
         text = {
+            PharosPrivacyShield(enabled = true)
             Column(verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)) {
                 Text(
                     text = if (isExport) {

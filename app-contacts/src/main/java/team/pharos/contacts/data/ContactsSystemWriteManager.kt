@@ -1185,7 +1185,7 @@ class ContactsSystemWriteManager(
                             firstError = if (error is SecurityException) {
                                 ERROR_WRITE_PERMISSION_DENIED
                             } else {
-                                error.message ?: "Operation failed"
+                                "Operation failed"
                             }
                         }
                     }
@@ -1202,7 +1202,7 @@ class ContactsSystemWriteManager(
         if (error is SecurityException) {
             WriteResult.Failure(ERROR_WRITE_PERMISSION_DENIED, error)
         } else {
-            WriteResult.Failure(error.message ?: fallback, error)
+            WriteResult.Failure(fallback, error)
         }
 
     private fun recordError(errors: MutableList<String>, message: String) {
@@ -1285,23 +1285,23 @@ class ContactsSystemWriteManager(
         }
     }
 
-    private companion object {
-        const val MAX_OPERATIONS = 400
-        const val MAX_SQL_IN_PARAMS = 500
-        const val MAX_PHOTO_BYTES = 2 * 1024 * 1024
-        const val MAX_RECORDED_ERRORS = 20
-        const val NO_CONTACT_ID = -1L
-        const val COL_RAW_CONTACT_IS_READ_ONLY = "raw_contact_is_read_only"
-        const val ERROR_WRITE_PERMISSION_DENIED = "Missing WRITE_CONTACTS permission"
+    companion object {
+        private const val MAX_OPERATIONS = 400
+        private const val MAX_SQL_IN_PARAMS = 500
+        private const val MAX_PHOTO_BYTES = 2 * 1024 * 1024
+        private const val MAX_RECORDED_ERRORS = 20
+        private const val NO_CONTACT_ID = -1L
+        private const val COL_RAW_CONTACT_IS_READ_ONLY = "raw_contact_is_read_only"
+        internal const val ERROR_WRITE_PERMISSION_DENIED = "Missing WRITE_CONTACTS permission"
 
-        val RAW_CONTACT_META_PROJECTION = arrayOf(
+        private val RAW_CONTACT_META_PROJECTION = arrayOf(
             ContactsContract.RawContacts._ID,
             ContactsContract.RawContacts.ACCOUNT_NAME,
             ContactsContract.RawContacts.ACCOUNT_TYPE,
             COL_RAW_CONTACT_IS_READ_ONLY
         )
 
-        val READ_ONLY_ACCOUNT_TYPES = setOf(
+        private val READ_ONLY_ACCOUNT_TYPES = setOf(
             "com.whatsapp",
             "com.whatsapp.w4b",
             "org.telegram.messenger",

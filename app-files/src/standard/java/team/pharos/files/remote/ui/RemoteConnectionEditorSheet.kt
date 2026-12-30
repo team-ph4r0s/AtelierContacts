@@ -74,6 +74,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import team.pharos.design.haptics.rememberPharosHaptics
+import team.pharos.design.security.PharosPrivacyShield
 import team.pharos.design.theme.PharosTheme
 import team.pharos.design.tokens.PharosCornerRadius
 import team.pharos.design.tokens.PharosSpacing
@@ -428,6 +429,7 @@ fun RemoteConnectionEditorSheet(
         },
         sheetState = sheetState
     ) {
+        PharosPrivacyShield(enabled = true)
         Column(
             modifier = Modifier
                 .fillMaxWidth()

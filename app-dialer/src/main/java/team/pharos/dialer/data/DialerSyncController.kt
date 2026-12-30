@@ -34,6 +34,7 @@ import team.pharos.sync.hlc.HybridLogicalClock
 import team.pharos.sync.hlc.SharedPrefsHlcStore
 import team.pharos.sync.model.SyncConflict
 import team.pharos.sync.model.SyncEntity
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncFieldValue
 import team.pharos.sync.model.SyncResult
@@ -522,7 +523,9 @@ class DialerSyncController(
         val raw = skipped.reason.trim()
         val lower = raw.lowercase(Locale.ROOT)
         val message = when {
-            raw.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(raw) -> localized(
+            raw.isEmpty() ||
+                TECHNICAL_JARGON_REGEX.containsMatchIn(raw) ||
+                !SyncErrorFormatter.isSafeUserMessage(raw) -> localized(
                 "Синхронизация пропущена",
                 "Sync skipped"
             )
@@ -533,13 +536,8 @@ class DialerSyncController(
         return if (message == skipped.reason) skipped else skipped.copy(reason = message)
     }
 
-    private fun sanitizeUnknownFailureMessage(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
-            return localizedDefaultSyncFailure()
-        }
-        return trimmed
-    }
+    private fun sanitizeUnknownFailureMessage(raw: String): String =
+        Companion.sanitizeUnknownFailureMessage(raw, isRussian = isRussianLocale())
 
     private suspend fun persistSafConfigCheckpoint(
         folderUri: Uri,
@@ -652,6 +650,24 @@ class DialerSyncController(
             "\\b(SAF|OAuth|E2EE|HLC|PHAR02|SQLite|Exception|Throwable|IOException)\\b",
             RegexOption.IGNORE_CASE
         )
+
+        internal fun sanitizeUnknownFailureMessage(
+            raw: String,
+            isRussian: Boolean = Locale.getDefault().language == "ru"
+        ): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() ||
+                TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed) ||
+                !SyncErrorFormatter.isSafeUserMessage(trimmed)
+            ) {
+                return if (isRussian) {
+                    "Не удалось завершить синхронизацию. Попробуйте снова."
+                } else {
+                    "Sync didn't finish. Please try again."
+                }
+            }
+            return trimmed
+        }
         private const val MAX_SNAPSHOT_CHARS = 16 * 1024 * 1024
         private const val MAX_DEPTH = 16
         private const val MAX_RULES_PER_SECTION = 10_000

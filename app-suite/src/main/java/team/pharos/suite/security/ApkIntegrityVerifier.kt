@@ -39,6 +39,7 @@ sealed interface VerificationResult {
 
 object ApkIntegrityVerifier {
     const val INTERNET_PERMISSION = "android.permission.INTERNET"
+    const val ACCESS_NETWORK_STATE_PERMISSION = "android.permission.ACCESS_NETWORK_STATE"
     private const val HASH_BUFFER_BYTES = 32 * 1024
 
     fun validateArchivePolicy(
@@ -73,6 +74,13 @@ object ApkIntegrityVerifier {
         if (installedVersionCode < 0L) {
             return VerificationFailureReason.DOWNGRADE_REJECTED
         }
+        if (archiveVersionCode <= 0L) {
+            return if (installedVersionCode > 0L) {
+                VerificationFailureReason.DOWNGRADE_REJECTED
+            } else {
+                VerificationFailureReason.INVALID_ARCHIVE
+            }
+        }
         if (installedVersionCode > 0L) {
             val isDowngrade = archiveVersionCode < installedVersionCode
             val isSameVersionWithoutSwitch = archiveVersionCode == installedVersionCode && !isEditionSwitch
@@ -82,7 +90,9 @@ object ApkIntegrityVerifier {
         }
 
         if (expectedEdition == AppEdition.OFFLINE &&
-            requestedPermissions.orEmpty().any { it == INTERNET_PERMISSION }
+            requestedPermissions.orEmpty().any {
+                it == INTERNET_PERMISSION || it == ACCESS_NETWORK_STATE_PERMISSION
+            }
         ) {
             return VerificationFailureReason.OFFLINE_HAS_INTERNET
         }

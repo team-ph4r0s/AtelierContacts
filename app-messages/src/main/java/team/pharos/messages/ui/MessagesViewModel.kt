@@ -33,6 +33,7 @@ import team.pharos.common.IdempotentActionGuard
 import team.pharos.common.KeyedActionGuard
 import team.pharos.common.PhoneNormalizer
 import team.pharos.common.runCatchingCancellable
+import team.pharos.interop.ArcaInstallStatus
 import team.pharos.interop.ArcaOpenResult
 import team.pharos.interop.ArcaSafeOpener
 import team.pharos.messages.BuildConfig
@@ -1139,6 +1140,37 @@ class MessagesViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun openAttachmentViaArcaInternal(item: MmsAttachmentItem) {
         _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+        val preflightArcaStatus = withContext(Dispatchers.IO) {
+            ArcaSafeOpener.inspectArca(appContext)
+        }
+        when (preflightArcaStatus) {
+            ArcaInstallStatus.NotInstalled -> {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        arcaStatus = preflightArcaStatus,
+                        showArcaRequiredSheet = true,
+                        arcaUntrustedSignature = false,
+                    )
+                }
+                return
+            }
+            is ArcaInstallStatus.InstalledUntrustedSignature -> {
+                _uiState.update {
+                    it.copy(
+                        isBusy = false,
+                        arcaStatus = preflightArcaStatus,
+                        showArcaRequiredSheet = true,
+                        arcaUntrustedSignature = true,
+                    )
+                }
+                return
+            }
+            is ArcaInstallStatus.InstalledOfficial -> {
+                _uiState.update { it.copy(arcaStatus = preflightArcaStatus) }
+            }
+        }
+
         val stagedFile = repository.stageMmsAttachmentForHandoff(
             partId = item.partId,
             suggestedName = item.fileName,

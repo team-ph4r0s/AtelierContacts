@@ -2167,6 +2167,7 @@ private fun VaultContentsDialog(
             }
         },
         text = {
+            PharosPrivacyShield(enabled = true)
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(PharosSpacing.sm)

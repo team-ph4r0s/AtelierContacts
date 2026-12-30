@@ -222,7 +222,7 @@ private fun matchesPreparedSearch(
     for (token in tokens) {
         if (containsPreparedToken(titleLower, token)) continue
 
-        if (note.tags.isNotEmpty()) {
+        if (canSearchBody && note.tags.isNotEmpty()) {
             val resolvedTags = tagsLower ?: note.tags.map { it.lowercase(Locale.ROOT) }.also { tagsLower = it }
             if (resolvedTags.any { tagMatchesPreparedToken(it, token) }) continue
         }

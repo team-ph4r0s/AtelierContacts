@@ -3,6 +3,8 @@ package team.pharos.suite
 import android.content.Intent
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -10,6 +12,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import team.pharos.common.SupportLinks
 import team.pharos.suite.catalog.ARCA_OFFICIAL_CERT_SHA256
 import team.pharos.suite.catalog.ARCA_PACKAGE_ID
 import team.pharos.suite.catalog.AppEdition
@@ -20,6 +23,9 @@ import team.pharos.suite.security.ApkIntegrityVerifier
 import team.pharos.suite.security.Sha256SumsParser
 import team.pharos.suite.security.SuiteDownloadClient
 import team.pharos.suite.security.VerificationFailureReason
+import team.pharos.suite.ui.detailIsAllowedReleaseUrl
+import team.pharos.suite.ui.validateAboutUrl
+import team.pharos.suite.ui.validateGitHubOrgUrl
 
 class SuiteSecurityTest {
 
@@ -938,6 +944,165 @@ class SuiteSecurityTest {
                 expectedFileName = "arca-0.8.1.apk",
             )
         )
+    }
+
+    @Test
+    fun streamWithDigestCheckRejectsMalformedExpectedHash() {
+        val payload = "apk-bytes".toByteArray(Charsets.UTF_8)
+        for (badHash in listOf("", "short", "z".repeat(64), "a".repeat(63), "a".repeat(65))) {
+            assertThrowsIllegalArgument("Expected rejection for bad SHA-256: $badHash") {
+                SuitePackageInstaller.streamWithDigestCheck(
+                    input = ByteArrayInputStream(payload),
+                    output = ByteArrayOutputStream(),
+                    expectedSha256Hex = badHash,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun installerAndReceiverEnforceCacheContainmentAndStrict128BitNonce() {
+        val tempRoot = Files.createTempDirectory("suite_sec_test").toFile()
+        try {
+            val downloadDir = File(tempRoot, SuiteDownloadClient.DOWNLOAD_SUBDIR).apply { mkdirs() }
+            val insideApk = File(downloadDir, "verified.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val outsideCacheApk = File(tempRoot, "outside.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val traversalApk = File(downloadDir, "../outside.apk")
+            val siblingDir = File(tempRoot, "${SuiteDownloadClient.DOWNLOAD_SUBDIR}_evil").apply { mkdirs() }
+            val siblingApk = File(siblingDir, "evil.apk").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+
+            assertTrue(SuitePackageInstaller.isContainedInDownloadDir(tempRoot, insideApk))
+            assertFalse(SuitePackageInstaller.isContainedInDownloadDir(tempRoot, outsideCacheApk))
+            assertFalse(SuitePackageInstaller.isContainedInDownloadDir(tempRoot, traversalApk))
+            assertFalse(SuitePackageInstaller.isContainedInDownloadDir(tempRoot, siblingApk))
+
+            assertTrue(SuiteInstallResultReceiver.isFileContainedInDir(downloadDir, insideApk))
+            assertFalse(SuiteInstallResultReceiver.isFileContainedInDir(downloadDir, outsideCacheApk))
+            assertFalse(SuiteInstallResultReceiver.isFileContainedInDir(downloadDir, traversalApk))
+            assertFalse(SuiteInstallResultReceiver.isFileContainedInDir(downloadDir, siblingApk))
+
+            assertFalse(SuiteInstallResultReceiver.isValidNonce("abc", "abc"))
+            assertFalse(SuiteInstallResultReceiver.isValidNonce("a".repeat(31), "a".repeat(31)))
+            assertFalse(SuiteInstallResultReceiver.isValidNonce("A".repeat(32), "A".repeat(32)))
+            assertThrowsIllegalArgument("Expected rejection of non-128-bit nonce in registerSession") {
+                SuiteInstallResultReceiver.registerSession(
+                    sessionId = 99991,
+                    packageId = "team.pharos.notes",
+                    nonce = "too-short",
+                    apkFile = insideApk,
+                    allowedDir = downloadDir,
+                )
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun archivePolicyRejectsZeroVersionAndOfflineAccessNetworkState() {
+        val officialDigest = hexToBytes(OFFICIAL_CERT_SHA256)
+
+        assertEquals(
+            VerificationFailureReason.INVALID_ARCHIVE,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 0L,
+                installedVersionCode = 0L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+        assertEquals(
+            VerificationFailureReason.DOWNGRADE_REJECTED,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = emptyArray(),
+                archiveVersionCode = 0L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+        assertEquals(
+            VerificationFailureReason.OFFLINE_HAS_INTERNET,
+            ApkIntegrityVerifier.validateArchivePolicy(
+                expectedPackageId = "team.pharos.notes",
+                actualPackageId = "team.pharos.notes",
+                expectedEdition = AppEdition.OFFLINE,
+                requestedPermissions = arrayOf(ApkIntegrityVerifier.ACCESS_NETWORK_STATE_PERMISSION),
+                archiveVersionCode = 5L,
+                installedVersionCode = 4L,
+                isEditionSwitch = false,
+                signerDigestsSha256 = listOf(officialDigest),
+            )
+        )
+    }
+
+    @Test
+    fun downloadRedirectAndUiUrlValidatorsPinTeamPharosOrgStrictly() {
+        val repo = "PharosNotes"
+        val file = "app-notes-offline-release.apk"
+
+        assertTrue(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://github.com/team-ph4r0s/$repo/releases/download/v2.2.0/$file",
+                isInitialHop = false,
+                expectedRepo = repo,
+                expectedFileName = file,
+            )
+        )
+        assertFalse(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://github.com/other-org/evil/releases/download/v1.0.0/evil.apk",
+                isInitialHop = false,
+            )
+        )
+        assertFalse(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://github.com/team-ph4r0s/OtherRepo/releases/download/v2.2.0/$file",
+                isInitialHop = false,
+                expectedRepo = repo,
+                expectedFileName = file,
+            )
+        )
+        assertFalse(
+            SuiteDownloadClient.isAllowedDownloadUrl(
+                rawUrl = "https://github.com/team-ph4r0s/$repo/releases/download/v2.2.0/$file?token=leak",
+                isInitialHop = false,
+                expectedRepo = repo,
+                expectedFileName = file,
+            )
+        )
+
+        assertEquals(
+            "https://github.com/team-ph4r0s/PharosNotes/releases",
+            validateGitHubOrgUrl("https://github.com/team-ph4r0s/PharosNotes/releases"),
+        )
+        assertEquals(SupportLinks.DONATION_URL, validateAboutUrl(SupportLinks.DONATION_URL))
+        assertEquals(SupportLinks.ORG_URL, validateAboutUrl(SupportLinks.ORG_URL))
+
+        val hostileOrgUrls = listOf(
+            "http://github.com/team-ph4r0s/PharosNotes/releases",
+            "https://github.com./team-ph4r0s/PharosNotes/releases",
+            "https://github.com/team-ph4r0s/",
+            "https://github.com/other-org/PharosNotes/releases",
+            "https://github.com/team-ph4r0s/PharosNotes/releases?next=https://evil.example",
+            "https://github.com/team-ph4r0s/PharosNotes/releases#frag",
+            "https://github.com/team-ph4r0s/PharosNotes/releases%0aX-Inject:1",
+            "https://evil@github.com/team-ph4r0s/PharosNotes/releases",
+            "https://github.com:8443/team-ph4r0s/PharosNotes/releases",
+            "https://github.com/team-ph4r0s/PharosNotes/releases\u202E",
+        )
+        for (url in hostileOrgUrls) {
+            assertNull("Expected validateGitHubOrgUrl to reject: $url", validateGitHubOrgUrl(url))
+            assertFalse("Expected detailIsAllowedReleaseUrl to reject: $url", detailIsAllowedReleaseUrl(url))
+        }
+        assertTrue(detailIsAllowedReleaseUrl("https://github.com/team-ph4r0s/PharosNotes/releases/tag/v2.2.0"))
     }
 
     private fun assertThrowsIllegalArgument(message: String, block: () -> Unit) {

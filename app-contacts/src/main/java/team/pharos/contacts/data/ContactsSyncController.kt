@@ -29,6 +29,7 @@ import team.pharos.sync.hlc.HlcStore
 import team.pharos.sync.hlc.HybridLogicalClock
 import team.pharos.sync.hlc.SharedPrefsHlcStore
 import team.pharos.sync.model.SyncConflict
+import team.pharos.sync.model.SyncErrorFormatter
 import team.pharos.sync.model.SyncFailureReason
 import team.pharos.sync.model.SyncResult
 import team.pharos.sync.network.NetworkAuditEntry
@@ -397,7 +398,7 @@ class ContactsSyncController(
                 }
 
                 is SyncResult.Failure -> mapSyncFailure(rawResult) to contacts
-                is SyncResult.Skipped -> rawResult to contacts
+                is SyncResult.Skipped -> mapSyncSkipped(rawResult) to contacts
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -444,13 +445,13 @@ class ContactsSyncController(
         return failure.copy(message = message)
     }
 
-    private fun sanitizeUnknownFailureMessage(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty() || TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed)) {
-            return DEFAULT_SYNC_FAILED_MESSAGE
-        }
-        return trimmed
+    private fun mapSyncSkipped(skipped: SyncResult.Skipped): SyncResult.Skipped {
+        val safeReason = sanitizeSkippedReason(skipped.reason)
+        return if (safeReason == skipped.reason) skipped else skipped.copy(reason = safeReason)
     }
+
+    private fun sanitizeUnknownFailureMessage(raw: String): String =
+        Companion.sanitizeUnknownFailureMessage(raw)
 
     private suspend fun persistSafConfigCheckpoint(
         folderUri: Uri,
@@ -519,7 +520,30 @@ class ContactsSyncController(
         private const val NETWORK_ERROR_MESSAGE = "Couldn't reach the sync service. Check your connection and try again."
         private const val STORAGE_ERROR_MESSAGE = "Folder access is missing. Choose the sync folder again."
         private const val DEFAULT_SYNC_FAILED_MESSAGE = "Sync didn't finish. Please try again."
+        private const val DEFAULT_SYNC_SKIPPED_MESSAGE = "Sync skipped."
         private val TECHNICAL_JARGON_REGEX = Regex("\\b(SAF|OAuth|E2EE)\\b", RegexOption.IGNORE_CASE)
+
+        internal fun sanitizeUnknownFailureMessage(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() ||
+                TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed) ||
+                !SyncErrorFormatter.isSafeUserMessage(trimmed)
+            ) {
+                return DEFAULT_SYNC_FAILED_MESSAGE
+            }
+            return trimmed
+        }
+
+        internal fun sanitizeSkippedReason(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() ||
+                TECHNICAL_JARGON_REGEX.containsMatchIn(trimmed) ||
+                !SyncErrorFormatter.isSafeUserMessage(trimmed)
+            ) {
+                return DEFAULT_SYNC_SKIPPED_MESSAGE
+            }
+            return trimmed
+        }
 
         private const val PREFS_NAME = "pharos_contacts_sync_prefs"
         private const val KEY_PROVIDER_TYPE = "provider_type"

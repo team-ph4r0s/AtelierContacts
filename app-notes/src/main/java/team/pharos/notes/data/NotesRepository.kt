@@ -824,28 +824,32 @@ class NotesRepository(
         return if (NoteBadgeCatalog.isValidKey(candidate)) candidate else ""
     }
 
-    private fun NoteEntity.toDomain(): NoteItem = NoteItem(
-        id = id,
-        uid = uid,
-        notebookId = notebookId,
-        title = title,
-        contentMarkdown = contentMarkdown,
-        tags = parseTagsCsv(tagsCsv),
-        colorArgb = colorArgb,
-        isPinned = isPinned,
-        isArchived = isArchived,
-        isTrashed = isTrashed,
-        isLocked = isLocked,
-        hasEncryptedPayload = encryptedPayload != null && encryptedPayload.isNotEmpty(),
-        createdAtMillis = createdAtMillis,
-        updatedAtMillis = updatedAtMillis,
-        trashedAtMillis = trashedAtMillis,
-        reminderAtMillis = reminderAtMillis,
-        manualSortOrder = manualSortOrder,
-        paperStyle = NotePaperStyle.fromStorage(paperStyle),
-        fontStyle = NoteFontStyle.fromStorage(fontStyle),
-        badgeKey = sanitizeBadgeKey(badgeKey),
-    )
+    private fun NoteEntity.toDomain(): NoteItem {
+        val hasPayload = encryptedPayload != null && encryptedPayload.isNotEmpty()
+        val effectiveLocked = isLocked || hasPayload
+        return NoteItem(
+            id = id,
+            uid = uid,
+            notebookId = notebookId,
+            title = title,
+            contentMarkdown = if (effectiveLocked) "" else contentMarkdown,
+            tags = if (effectiveLocked) emptyList() else parseTagsCsv(tagsCsv),
+            colorArgb = colorArgb,
+            isPinned = isPinned,
+            isArchived = isArchived,
+            isTrashed = isTrashed,
+            isLocked = effectiveLocked,
+            hasEncryptedPayload = hasPayload,
+            createdAtMillis = createdAtMillis,
+            updatedAtMillis = updatedAtMillis,
+            trashedAtMillis = trashedAtMillis,
+            reminderAtMillis = reminderAtMillis,
+            manualSortOrder = manualSortOrder,
+            paperStyle = NotePaperStyle.fromStorage(paperStyle),
+            fontStyle = NoteFontStyle.fromStorage(fontStyle),
+            badgeKey = sanitizeBadgeKey(badgeKey),
+        )
+    }
 
     private fun NoteRevisionEntity.toDomain(): NoteRevision = NoteRevision(
         id = id,

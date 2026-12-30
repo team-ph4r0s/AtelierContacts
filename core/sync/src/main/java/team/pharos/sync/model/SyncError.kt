@@ -82,7 +82,7 @@ object SyncErrorFormatter {
     private val EXCEPTION_CLASS_REGEX =
         Regex("""\b(?:[A-Za-z0-9_$.]*(?:Exception|Throwable)|[A-Z][A-Za-z0-9_$.]*[a-z][A-Za-z0-9_$.]*Error|java\.[a-z0-9_.]+|android\.[a-z0-9_.]+)\b""")
     private val SENSITIVE_OR_URL_REGEX = Regex(
-        """(?i)(?:[a-z][a-z0-9+.-]*://|\b(?:bearer|basic)\s+\S+|\b(?:access_token|refresh_token|id_token|client_secret|code_verifier|password|passwd|pwd|api_key|apikey|authorization|set-cookie|cookie|token|secret|signature|sig|session|sessionid|sid|csrf)\s*[:=])"""
+        """(?i)(?:[a-z][a-z0-9+.-]*://|(?<![A-Za-z0-9+.-]:/)\b[^\s/:?#]+:[^\s/?#]+@[A-Za-z0-9\[.]|\b(?:bearer|basic)(?:\s+|%20)\S+|\boauth(?:\s+|%20)(?=[A-Za-z0-9._~+/=-]*[0-9_+/=-])[A-Za-z0-9._~+/=-]{6,}|\b(?:access_token|refresh_token|id_token|client_secret|code_verifier|password|passwd|pwd|passphrase|private_key|api_key|apikey|authorization|set-cookie|cookie|token|secret|signature|sig|session|sessionid|sid|csrf)\s*[:=])"""
     )
     private val LOCAL_PATH_REGEX = Regex(
         """(?i)(?:/(?:data|storage|sdcard|proc|etc|mnt|system)/|(?:^|\s)[A-Z]:\\)"""

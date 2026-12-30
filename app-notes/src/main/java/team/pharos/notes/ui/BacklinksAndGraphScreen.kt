@@ -286,7 +286,7 @@ fun BacklinksAndGraphScreen(
     val eligibleNotesById = remember(notes) {
         notes
             .asSequence()
-            .filter { !it.isTrashed && !it.isLocked }
+            .filter { !it.isTrashed && !it.isLocked && !it.hasEncryptedPayload }
             .associateBy { it.id }
     }
     val notebookColorById = remember(notebooks) {
@@ -396,7 +396,7 @@ fun BacklinksAndGraphScreen(
     val outgoingLinks = remember(notes, activeNote) {
         activeNote?.let { WikilinkParser.buildOutgoingLinks(notes, it) }
             .orEmpty()
-            .filter { !it.isTrashed && !it.isLocked }
+            .filter { !it.isTrashed && !it.isLocked && !it.hasEncryptedPayload }
     }
 
     var scale by remember { mutableFloatStateOf(1f) }

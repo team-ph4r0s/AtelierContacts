@@ -39,6 +39,7 @@ object NoteExportEngine {
     private const val DEFAULT_FALLBACK_NAME = "note"
     private const val MIN_ZIP_TIMESTAMP_MILLIS = 315_532_800_000L // 1980-01-01T00:00:00Z
     private const val MAX_INLINE_DEPTH = 4
+    private const val MAX_MARKDOWN_SANITIZE_DEPTH = 8
     private const val MAX_LANG_LENGTH = 32
     private const val MAX_HTML_LANG_LENGTH = 16
     private const val MAX_LIST_INDENT = 8
@@ -1047,7 +1048,7 @@ object NoteExportEngine {
         return trimmed.substring(count).all { it == ' ' || it == '\t' }
     }
 
-    private fun sanitizeMarkdownInlineLine(line: String): String {
+    private fun sanitizeMarkdownInlineLine(line: String, depth: Int = 0): String {
         if (line.isEmpty()) return ""
         val sb = StringBuilder(line.length)
         val unclosedMarkers = HashSet<String>()
@@ -1079,13 +1080,14 @@ object NoteExportEngine {
             if (ch == '!' && i + 1 < line.length && line[i + 1] == '[') {
                 val parsed = parseMarkdownLinkAt(line, i + 1, unclosedMarkers)
                 if (parsed != null) {
+                    val safeLabel = sanitizeNestedMarkdownLabel(parsed.label, depth + 1)
                     val destPair = extractMarkdownDestination(parsed.rawDestination)
                     val safeUrl = if (destPair != null) sanitizeExportUri(destPair.first) else null
                     if (destPair != null && safeUrl != null) {
-                        sb.append("![").append(parsed.label).append("](").append(safeUrl)
+                        sb.append("![").append(safeLabel).append("](").append(safeUrl)
                             .append(destPair.second).append(')')
                     } else {
-                        sb.append(parsed.label)
+                        sb.append(safeLabel)
                     }
                     i = parsed.endExclusive
                     continue
@@ -1095,13 +1097,14 @@ object NoteExportEngine {
             if (ch == '[') {
                 val parsed = parseMarkdownLinkAt(line, i, unclosedMarkers)
                 if (parsed != null) {
+                    val safeLabel = sanitizeNestedMarkdownLabel(parsed.label, depth + 1)
                     val destPair = extractMarkdownDestination(parsed.rawDestination)
                     val safeUrl = if (destPair != null) sanitizeExportUri(destPair.first) else null
                     if (destPair != null && safeUrl != null) {
-                        sb.append('[').append(parsed.label).append("](").append(safeUrl)
+                        sb.append('[').append(safeLabel).append("](").append(safeUrl)
                             .append(destPair.second).append(')')
                     } else {
-                        sb.append(parsed.label)
+                        sb.append(safeLabel)
                     }
                     i = parsed.endExclusive
                     continue
@@ -1124,6 +1127,13 @@ object NoteExportEngine {
             i += 1
         }
         return sb.toString()
+    }
+
+    private fun sanitizeNestedMarkdownLabel(label: String, nextDepth: Int): String {
+        if (label.isEmpty()) return ""
+        if (!label.contains('[') && !label.contains('<')) return label
+        if (nextDepth >= MAX_MARKDOWN_SANITIZE_DEPTH) return ""
+        return sanitizeMarkdownInlineLine(label, nextDepth)
     }
 
     private fun extractMarkdownDestination(rawDestination: String): Pair<String, String>? {

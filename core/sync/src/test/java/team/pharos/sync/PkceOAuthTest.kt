@@ -343,6 +343,112 @@ class PkceOAuthTest {
         assertNull(store.load("yandex_disk"))
     }
 
+    @Test
+    fun redirectUriAndCallbackEnforceRfc8252LoopbackCustomSchemeAndBinding() = runTest {
+        val manager = PharosOAuthManager(httpClient = disabledClient())
+        val validRedirects = listOf(
+            "team.pharos.contacts:/oauth2redirect",
+            "team.pharos.contacts://oauth/callback",
+            "pharos-sync://callback",
+            "https://pharos.example.org/oauth/callback",
+            "http://127.0.0.1:8080/callback",
+            "http://127.0.0.1/callback",
+            "http://[::1]:8080/callback"
+        )
+        for (uri in validRedirects) {
+            assertTrue("Expected safe redirect URI: $uri", PharosOAuthManager.isSafeRedirectUri(uri))
+        }
+
+        val unsafeRedirects = listOf(
+            "",
+            "http://evil.example.org/callback",
+            "http://localhost:8080/callback",
+            "javascript:alert(1)",
+            "javascript://evil.example/%0aalert(1)",
+            "file:///etc/passwd",
+            "content://team.pharos.provider/secret",
+            "intent://callback#Intent;scheme=https;end",
+            "android-app://com.evil.app/cb",
+            "custom://callback",
+            "https://user:pass@pharos.example.org/cb",
+            "https://pharos.example.org/cb?extra=1",
+            "https://pharos.example.org/cb#frag",
+            "team.pharos.contacts:/cb#frag",
+            "https://pharos.example.org./cb"
+        )
+        for (uri in unsafeRedirects) {
+            assertFalse("Expected unsafe redirect URI to be rejected: $uri", PharosOAuthManager.isSafeRedirectUri(uri))
+            val badConfig = PharosOAuthManager.googleDriveConfig("client-1", uri)
+            var threw = false
+            try {
+                manager.buildAuthorizationRequest(badConfig)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("Expected buildAuthorizationRequest to reject: $uri", threw)
+
+            val exchangeResult = manager.exchangeCodeForTokens(
+                config = badConfig,
+                code = "code-1",
+                codeVerifier = PkceUtils.generateCodeVerifier()
+            )
+            assertTrue("Expected exchangeCodeForTokens to fail for: $uri", exchangeResult.isFailure)
+            assertEquals("invalid_config", (exchangeResult.exceptionOrNull() as OAuthException).errorCode)
+        }
+
+        val state = PkceUtils.generateState()
+        assertEquals(
+            "code-custom",
+            manager.extractAuthorizationCode(
+                callbackUrl = "team.pharos.contacts://oauth/callback?code=code-custom&state=$state",
+                expectedState = state,
+                expectedRedirectUri = "team.pharos.contacts://oauth/callback"
+            ).getOrThrow()
+        )
+        assertEquals(
+            "code-v4",
+            manager.extractAuthorizationCode(
+                callbackUrl = "http://127.0.0.1:49152/cb?code=code-v4&state=$state",
+                expectedState = state,
+                expectedRedirectUri = "http://127.0.0.1/cb"
+            ).getOrThrow()
+        )
+        assertEquals(
+            "code-v6",
+            manager.extractAuthorizationCode(
+                callbackUrl = "http://[::1]:54321/cb?code=code-v6&state=$state",
+                expectedState = state,
+                expectedRedirectUri = "http://[::1]/cb"
+            ).getOrThrow()
+        )
+
+        val mismatchedPort = manager.extractAuthorizationCode(
+            callbackUrl = "http://127.0.0.1:9999/cb?code=code-v4&state=$state",
+            expectedState = state,
+            expectedRedirectUri = "http://127.0.0.1:8080/cb"
+        )
+        assertEquals("invalid_callback", (mismatchedPort.exceptionOrNull() as OAuthException).errorCode)
+
+        val mismatchedScheme = manager.extractAuthorizationCode(
+            callbackUrl = "team.pharos.other://oauth/callback?code=code-1&state=$state",
+            expectedState = state,
+            expectedRedirectUri = "team.pharos.contacts://oauth/callback"
+        )
+        assertEquals("invalid_callback", (mismatchedScheme.exceptionOrNull() as OAuthException).errorCode)
+
+        val cleartextCallback = manager.extractAuthorizationCode(
+            callbackUrl = "http://evil.example/cb?code=code-1&state=$state",
+            expectedState = state
+        )
+        assertEquals("invalid_callback", (cleartextCallback.exceptionOrNull() as OAuthException).errorCode)
+
+        val fragmentCallback = manager.extractAuthorizationCode(
+            callbackUrl = "team.pharos.contacts://oauth/callback?code=code-1&state=$state#frag",
+            expectedState = state
+        )
+        assertEquals("invalid_callback", (fragmentCallback.exceptionOrNull() as OAuthException).errorCode)
+    }
+
     private fun disabledClient(): PharosHttpClient {
         return PharosHttpClient(
             allowlist = HostAllowlist(),

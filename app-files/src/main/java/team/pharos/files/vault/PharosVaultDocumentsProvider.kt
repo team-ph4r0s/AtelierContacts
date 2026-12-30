@@ -139,6 +139,7 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
 
         val (access, targetDirId) = when (ref) {
             is VaultDocumentRef.Root -> {
+                findExposedVault(ctx, ref.vaultId)
                 val unlocked = tryGetUnlockedVault(ctx, ref.vaultId)
                 if (unlocked == null) {
                     cursor.extras = Bundle().apply {
@@ -376,10 +377,12 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
             } catch (error: Throwable) {
                 runCatching { writeEnd.closeWithError(sanitizePipeErrorMessage(error)) }
             } finally {
+                signal?.setOnCancelListener(null)
                 runCatching { rawOut.close() }
             }
         }
         if (!submitStreamTask(task)) {
+            signal?.setOnCancelListener(null)
             closeQuietly(readEnd)
             closeQuietly(writeEnd)
             throw FileNotFoundException("Vault stream executor is unavailable")
@@ -411,10 +414,12 @@ class PharosVaultDocumentsProvider : DocumentsProvider() {
             } catch (error: Throwable) {
                 runCatching { readEnd.closeWithError(sanitizePipeErrorMessage(error)) }
             } finally {
+                signal?.setOnCancelListener(null)
                 runCatching { rawIn.close() }
             }
         }
         if (!submitStreamTask(task)) {
+            signal?.setOnCancelListener(null)
             closeQuietly(readEnd)
             closeQuietly(writeEnd)
             throw FileNotFoundException("Vault stream executor is unavailable")

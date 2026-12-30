@@ -47,9 +47,7 @@ class CallRecordingForegroundService : Service() {
         ensureNotificationChannel(this)
         when (intent?.action) {
             ACTION_START -> {
-                currentCallLabel = intent.getStringExtra(EXTRA_CALL_LABEL)
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
+                currentCallLabel = sanitizeCallLabel(intent.getStringExtra(EXTRA_CALL_LABEL))
                 isSealingState = false
                 isSilenceWarningState = false
                 val notification = buildRecordingNotification()
@@ -196,6 +194,7 @@ class CallRecordingForegroundService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicRedactedNotification(isSealing = false))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
@@ -217,6 +216,7 @@ class CallRecordingForegroundService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(buildPublicRedactedNotification(isSealing = true))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
@@ -224,6 +224,26 @@ class CallRecordingForegroundService : Service() {
             .setProgress(0, 0, true)
             .setContentIntent(buildContentPendingIntent())
             .build()
+
+    private fun buildPublicRedactedNotification(isSealing: Boolean): Notification {
+        val smallIcon = if (isSealing) {
+            android.R.drawable.stat_sys_upload_done
+        } else {
+            android.R.drawable.ic_btn_speak_now
+        }
+        val redactedText = if (isSealing) {
+            localizedSealingText(this)
+        } else {
+            localizedRecordingSubtitle(this)
+        }
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText(redactedText)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+    }
 
     private fun buildContentPendingIntent(): PendingIntent {
         val target = if (isSealingState) MainActivity::class.java else InCallActivity::class.java
@@ -259,8 +279,43 @@ class CallRecordingForegroundService : Service() {
 
         private const val REQUEST_CODE_CONTENT = 2300
         private const val REQUEST_CODE_STOP = 2301
+        private const val MAX_CALL_LABEL_LENGTH = 80
 
         private val serviceRequested = AtomicBoolean(false)
+
+        internal fun sanitizeCallLabel(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = buildString(minOf(raw.length, MAX_CALL_LABEL_LENGTH)) {
+                var i = 0
+                while (i < raw.length && length < MAX_CALL_LABEL_LENGTH) {
+                    val ch = raw[i]
+                    when {
+                        ch.isISOControl() ||
+                            ch == '\u061C' ||
+                            ch in '\u200B'..'\u200F' ||
+                            ch in '\u2028'..'\u202E' ||
+                            ch in '\u2066'..'\u2069' ||
+                            ch == '\uFEFF' -> i++
+                        Character.isHighSurrogate(ch) -> {
+                            if (i + 1 < raw.length && Character.isLowSurrogate(raw[i + 1])) {
+                                if (length + 2 > MAX_CALL_LABEL_LENGTH) break
+                                append(ch)
+                                append(raw[i + 1])
+                                i += 2
+                            } else {
+                                i++
+                            }
+                        }
+                        Character.isLowSurrogate(ch) -> i++
+                        else -> {
+                            append(ch)
+                            i++
+                        }
+                    }
+                }
+            }.trim()
+            return cleaned.takeIf { it.isNotEmpty() }
+        }
 
         /**
          * Ensures the low-priority recording notification channel exists on API 26+.
@@ -293,10 +348,11 @@ class CallRecordingForegroundService : Service() {
             val appContext = context.applicationContext ?: context
             if (!hasRecordAudioPermission(appContext)) return false
             ensureNotificationChannel(appContext)
+            val safeLabel = sanitizeCallLabel(callLabel)
             val intent = Intent(appContext, CallRecordingForegroundService::class.java).apply {
                 action = ACTION_START
-                if (!callLabel.isNullOrBlank()) {
-                    putExtra(EXTRA_CALL_LABEL, callLabel.trim())
+                if (safeLabel != null) {
+                    putExtra(EXTRA_CALL_LABEL, safeLabel)
                 }
             }
             return try {

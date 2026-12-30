@@ -200,6 +200,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             runCatchingCancellable {
                 withContext(Dispatchers.IO) {
                     runCatchingCancellable { VaultSessionManager.sweepStaleHandoffCache(appContext) }
+                    runCatchingCancellable {
+                        appContext.cacheDir?.let { FilesRepository.sweepExternalHandoffCache(it) }
+                    }
                     runCatchingCancellable { VaultSessionManager.sweepExpiredSessions(appContext) }
                     val sandboxRoot = repository.workspaceRoot
                     val sandboxPath = sandboxRoot.canonicalPath
@@ -3483,10 +3486,10 @@ private data class VaultMigrationSnapshot(
 
 private class VaultLockedException : IllegalStateException("Vault is locked")
 
-private class BoundedMemoryPreviewOutputStream(
+internal class BoundedMemoryPreviewOutputStream(
     private val maxCaptureBytes: Int
 ) : OutputStream() {
-    private val buffer = ByteArrayOutputStream(minOf(maxCaptureBytes, 16 * 1024))
+    private val buffer = WipeablePreviewBuffer(minOf(maxCaptureBytes.coerceAtLeast(0), 16 * 1024))
     var wasTruncated: Boolean = false
         private set
 
@@ -3514,8 +3517,53 @@ private class BoundedMemoryPreviewOutputStream(
 
     fun toByteArray(): ByteArray = buffer.toByteArray()
 
+    internal fun bufferRefForTest(): ByteArray = buffer.bufferRefForTest()
+
     fun wipe() {
-        buffer.reset()
+        buffer.wipe()
+    }
+
+    private class WipeablePreviewBuffer(
+        initialCapacity: Int
+    ) : ByteArrayOutputStream(initialCapacity) {
+        @Synchronized
+        override fun write(b: Int) {
+            ensureZeroedCapacity(count.toLong() + 1L)
+            buf[count] = b.toByte()
+            count += 1
+        }
+
+        @Synchronized
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (off < 0 || off > b.size || len < 0 || len > b.size - off) {
+                throw IndexOutOfBoundsException()
+            }
+            if (len == 0) return
+            ensureZeroedCapacity(count.toLong() + len.toLong())
+            System.arraycopy(b, off, buf, count, len)
+            count += len
+        }
+
+        private fun ensureZeroedCapacity(minCapacity: Long) {
+            require(minCapacity <= Int.MAX_VALUE.toLong()) { "Preview buffer exceeds supported size" }
+            val target = minCapacity.toInt()
+            if (target <= buf.size) return
+            val doubled = maxOf(buf.size.toLong() * 2L, 32L)
+            val newSize = maxOf(doubled, minCapacity).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val next = ByteArray(newSize)
+            System.arraycopy(buf, 0, next, 0, count)
+            buf.fill(0)
+            buf = next
+        }
+
+        @Synchronized
+        fun bufferRefForTest(): ByteArray = buf
+
+        @Synchronized
+        fun wipe() {
+            buf.fill(0)
+            count = 0
+        }
     }
 }
 
